@@ -118,6 +118,20 @@ Payload Load()
 		for( auto& n : j[ "params" ] )
 			if( n.is_string() )
 				p.paramNames.push_back( n.get< std::string >() );
+	if( j.contains( "kinds" ) && j[ "kinds" ].is_array() )
+		for( auto& k : j[ "kinds" ] )
+		{
+			Payload::ParamKind pk;
+			std::string t = k.value( "t", std::string( "f" ) );
+			pk.type       = t.empty() ? 'f' : t[ 0 ];
+			pk.def        = k.value( "d", 0.0f );
+			pk.minV       = k.value( "min", 0.0f );
+			if( k.contains( "l" ) && k[ "l" ].is_array() )
+				for( auto& l : k[ "l" ] )
+					if( l.is_string() )
+						pk.labels.push_back( l.get< std::string >() );
+			p.paramKinds.push_back( pk );
+		}
 	return p;
 }
 
@@ -275,9 +289,13 @@ bool WritePlugin( const ShaderDoc& docIn, const ExportOptions& opt, std::string&
 	ShaderDoc doc = docIn;
 	if( doc.params.empty() )
 		ExtractUserParams( doc );
-	json params = json::array();
+	json params = json::array(), kinds = json::array();
 	for( auto& up : doc.params )
+	{
 		params.push_back( up.name );
+		std::string t = UserParamIsOption( up ) ? "o" : ( UserParamIsBool( up ) ? "b" : "f" );
+		kinds.push_back( { { "t", t }, { "d", up.def }, { "min", up.minV }, { "l", t == "o" ? json( up.labels ) : json::array() } } );
+	}
 	std::string ext;
 	std::string text = SerializeDoc( doc, ext );
 	json media       = json::object();
@@ -301,6 +319,7 @@ bool WritePlugin( const ShaderDoc& docIn, const ExportOptions& opt, std::string&
 			   { "ext", ext },
 			   { "doc", text },
 			   { "params", params },
+			   { "kinds", kinds },
 			   { "media", media } };
 	std::string payload = j.dump( -1, ' ', false, json::error_handler_t::replace );
 	uint64_t len        = payload.size();

@@ -123,12 +123,28 @@ ShaderToyFX::ShaderToyFX()
 
 	for( unsigned int i = 0; i < (unsigned)kMaxUserParams; ++i )
 	{
-		unsigned int idx = PT_USER0 + i;
-		// plugin exporté : les vrais noms dès la déclaration (Resolume garde ceux-là)
+		unsigned int idx = UserParamId( i );
+		// plugin exporté : les vrais noms (et types) dès la déclaration (Resolume garde ceux-là)
 		const auto& names = standalone::Get().paramNames;
+		const auto& kinds = standalone::Get().paramKinds;
 		bool known        = kStandalone && i < names.size();
 		std::string name  = known ? names[ i ] : "Param " + std::to_string( i + 1 );
-		SetParamInfo( idx, name.c_str(), FF_TYPE_STANDARD, 0.5f );
+		char type         = known && i < kinds.size() ? kinds[ i ].type : 'f';
+		if( type == 'b' )
+		{
+			SetParamInfo( idx, name.c_str(), FF_TYPE_BOOLEAN, kinds[ i ].def > 0.5f );
+			userDirect[ i ] = true;
+		}
+		else if( type == 'o' && !kinds[ i ].labels.empty() )
+		{
+			const auto& k = kinds[ i ];
+			SetOptionParamInfo( idx, name.c_str(), (unsigned)k.labels.size(), k.def );
+			for( size_t e = 0; e < k.labels.size(); ++e )
+				SetParamElementInfo( idx, (unsigned)e, k.labels[ e ].c_str(), k.minV + (float)e );
+			userDirect[ i ] = true;
+		}
+		else
+			SetParamInfo( idx, name.c_str(), FF_TYPE_STANDARD, 0.5f );
 		SetParamGroup( idx, "Shader Params" );
 		SetParamVisibility( idx, known, false );
 	}
@@ -140,7 +156,7 @@ ShaderToyFX::ShaderToyFX()
 	values[ PT_MASK_THRESHOLD ] = 0.05f;
 	values[ PT_MASK_SOFTNESS ]  = 0.15f;
 	for( int i = 0; i < kMaxUserParams; ++i )
-		values[ PT_USER0 + i ] = 0.5f;
+		values[ UserParamId( i ) ] = userDirect[ i ] ? standalone::Get().paramKinds[ i ].def : 0.5f;
 
 	if( kStandalone )
 	{
@@ -397,6 +413,16 @@ FFResult ShaderToyFX::DeInitGL()
 	return FF_SUCCESS;
 }
 
+float ShaderToyFX::UserReal( size_t i ) const
+{
+	float v = values[ UserParamId( i ) ];
+	if( i >= userParams.size() )
+		return v;
+	if( userDirect[ i ] )
+		return v;
+	return UserParamValue( userParams[ i ], v );
+}
+
 void ShaderToyFX::ResetClock()
 {
 	shaderTime   = 0.0;
@@ -410,7 +436,7 @@ void ShaderToyFX::ApplyUserParams( const std::vector< UserParam >& params, bool 
 	SetParamVisibility( PT_SAVE_DEFAULTS, !params.empty() && !kStandalone, true );
 	for( unsigned int i = 0; i < (unsigned)kMaxUserParams; ++i )
 	{
-		unsigned int idx = PT_USER0 + i;
+		unsigned int idx = UserParamId( i );
 		bool visible     = i < params.size();
 		SetParamVisibility( idx, visible, true );
 		if( visible )
@@ -418,7 +444,7 @@ void ShaderToyFX::ApplyUserParams( const std::vector< UserParam >& params, bool 
 			SetParamDisplayName( idx, params[ i ].name, true );
 			if( resetValues && !( keepHostValues && userTouched[ i ] ) )
 			{
-				values[ idx ] = kUserParamDefaultNorm;// = valeur d'origine du shader
+				values[ idx ] = userDirect[ i ] ? params[ i ].def : kUserParamDefaultNorm;// = valeur d'origine du shader
 				RaiseParamEvent( idx, FF_EVENT_FLAG_VALUE );
 			}
 		}
@@ -458,7 +484,7 @@ void ShaderToyFX::ExportIfRequested()
 	{
 		std::vector< float > real;
 		for( size_t i = 0; i < userParams.size() && i < (size_t)kMaxUserParams; ++i )
-			real.push_back( UserParamValue( userParams[ i ], values[ PT_USER0 + i ] ) );
+			real.push_back( UserReal( i ) );
 		RewriteParamDefaults( *doc, real );
 	}
 	std::weak_ptr< InstanceShared > weak = shared;
@@ -509,7 +535,7 @@ void ShaderToyFX::SaveCurrentAsDefaults()
 	ShaderDoc doc = *cur;
 	std::vector< float > real;
 	for( size_t i = 0; i < userParams.size() && i < (size_t)kMaxUserParams; ++i )
-		real.push_back( UserParamValue( userParams[ i ], values[ PT_USER0 + i ] ) );
+		real.push_back( UserReal( i ) );
 	if( RewriteParamDefaults( doc, real ) == 0 )
 	{
 		setStatus( "Aucune déclaration modifiable trouvée dans le code." );
@@ -728,13 +754,7 @@ FFResult ShaderToyFX::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	in.date[ 3 ]       = sinceMidnight + frac;
 
 	for( size_t i = 0; i < (size_t)kMaxUserParams; ++i )
-	{
-		float n = values[ PT_USER0 + i ];
-		if( i < userParams.size() )
-			in.user[ i ] = UserParamValue( userParams[ i ], n );
-		else
-			in.user[ i ] = n;
-	}
+		in.user[ i ] = i < userParams.size() ? UserReal( i ) : values[ UserParamId( i ) ];
 
 	in.modelPath[ 0 ] = modelPath[ 0 ];
 	in.modelPath[ 1 ] = modelPath[ 1 ];
@@ -772,8 +792,8 @@ FFResult ShaderToyFX::SetFloatParameter( unsigned int index, float value )
 		return FF_SUCCESS;
 	}
 	bool rising = value > 0.5f && values[ index ] <= 0.5f;
-	if( glReady && index >= PT_USER0 && index < PT_USER0 + kMaxUserParams )
-		userTouched[ index - PT_USER0 ] = true;// (avant InitGL = valeurs par défaut de FFGL : ignorées)
+	if( glReady && UserParamOf( index ) >= 0 )
+		userTouched[ UserParamOf( index ) ] = true;// (avant InitGL = valeurs par défaut de FFGL : ignorées)
 	values[ index ] = value;
 	if( !rising )
 		return FF_SUCCESS;
@@ -867,10 +887,10 @@ char* ShaderToyFX::GetParameterDisplay( unsigned int index )
 	float v = index < PT_COUNT ? values[ index ] : 0.0f;
 	if( index == PT_SPEED || index == PT_AUDIO_GAIN )
 		snprintf( displayBuf, sizeof( displayBuf ), "%.2fx", v * 4.0f );
-	else if( index >= PT_USER0 && index < PT_COUNT && index - PT_USER0 < userParams.size() )
+	else if( UserParamOf( index ) >= 0 && (size_t)UserParamOf( index ) < userParams.size() )
 	{
-		const UserParam& p = userParams[ index - PT_USER0 ];
-		float real         = UserParamValue( p, v );
+		const UserParam& p = userParams[ UserParamOf( index ) ];
+		float real         = UserReal( (size_t)UserParamOf( index ) );
 		if( p.isInt )
 			snprintf( displayBuf, sizeof( displayBuf ), "%d", (int)std::lround( real ) );
 		else

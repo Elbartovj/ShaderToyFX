@@ -35,12 +35,24 @@ enum ParamIndex : unsigned int
 	PT_ASPECT_FIX,// pour les shaders qui étirent uv.x par le ratio de l'écran
 	PT_USER0,
 	// ajoutés après les sliders pour ne pas décaler les paramètres des compositions existantes
-	PT_MODEL0 = PT_USER0 + stfx::kMaxUserParams,// modèles .obj d'un projet SHADERed, remplaçables
+	PT_MODEL0 = PT_USER0 + 24,// modèles .obj d'un projet SHADERed, remplaçables
 	PT_MODEL1,
 	PT_MODEL_FIT,
 	PT_SAVE_DEFAULTS,// bouton : valeurs actuelles des sliders -> valeurs par défaut du shader
-	PT_COUNT
+	PT_USER_EXTRA0,// sliders 25 à 64 (ajoutés en fin de liste, même raison)
+	PT_COUNT = PT_USER_EXTRA0 + stfx::kMaxUserParams - 24
 };
+
+// numéro de paramètre FFGL du slider i (0..63), et inversement (-1 si ce n'est pas un slider)
+inline unsigned int UserParamId( size_t i ) { return i < 24 ? PT_USER0 + (unsigned)i : PT_USER_EXTRA0 + (unsigned)( i - 24 ); }
+inline int UserParamOf( unsigned int index )
+{
+	if( index >= PT_USER0 && index < PT_USER0 + 24 )
+		return (int)( index - PT_USER0 );
+	if( index >= PT_USER_EXTRA0 && index < PT_COUNT )
+		return 24 + (int)( index - PT_USER_EXTRA0 );
+	return -1;
+}
 
 class ShaderToyFX : public CFFGLPlugin
 {
@@ -97,7 +109,9 @@ private:
 	void SaveCurrentAsDefaults();
 	void CaptureIfRequested( GLuint hostFbo, int x, int y, int w, int h );
 	void ExportIfRequested();
-	bool userTouched[ stfx::kMaxUserParams ] = {};// valeur restaurée par Resolume (composition)
+	bool userTouched[ stfx::kMaxUserParams ] = {};
+	bool userDirect[ stfx::kMaxUserParams ]  = {};// interrupteur / liste d'un plugin exporté : valeur réelle, pas 0..1
+	float UserReal( size_t i ) const;// valeur restaurée par Resolume (composition)
 	std::vector< float > fftScratch;
 	char displayBuf[ 64 ] = {};
 

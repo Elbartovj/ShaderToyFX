@@ -174,9 +174,27 @@ void GuessRangeImpl( UserParam& p, float v )
 }
 
 // "// min max [défaut]" en fin de ligne
-void ApplyComment( UserParam& p, const std::string& comment )
+void ApplyComment( UserParam& p, const std::string& commentIn )
 {
 	static const std::regex reNum( kNum );
+	std::string comment = commentIn;
+	// « min max : A|B|C » : libellés d'une liste (ne comptent pas comme nombres)
+	size_t colon = comment.find( ':' );
+	if( colon != std::string::npos && comment.find( '|', colon ) != std::string::npos )
+	{
+		std::string list = comment.substr( colon + 1 );
+		comment          = comment.substr( 0, colon );
+		p.labels.clear();
+		size_t a = 0;
+		while( true )
+		{
+			size_t b = list.find( '|', a );
+			p.labels.push_back( Trim( list.substr( a, b == std::string::npos ? std::string::npos : b - a ) ) );
+			if( b == std::string::npos )
+				break;
+			a = b + 1;
+		}
+	}
 	std::vector< float > nums;
 	for( std::sregex_iterator n( comment.begin(), comment.end(), reNum ), e; n != e; ++n )
 	{
@@ -1006,7 +1024,14 @@ std::string FormatParamNumber( float v, bool isInt )
 
 std::string RangeComment( const UserParam& p, float v )
 {
-	return " // " + FormatParamNumber( p.minV, p.isInt ) + " " + FormatParamNumber( p.maxV, p.isInt ) + " " + FormatParamNumber( v, p.isInt );
+	std::string c = " // " + FormatParamNumber( p.minV, p.isInt ) + " " + FormatParamNumber( p.maxV, p.isInt ) + " " + FormatParamNumber( v, p.isInt );
+	if( !p.labels.empty() )
+	{
+		c += " :";
+		for( size_t i = 0; i < p.labels.size(); ++i )
+			c += ( i ? "|" : " " ) + p.labels[ i ];
+	}
+	return c;
 }
 }//namespace
 

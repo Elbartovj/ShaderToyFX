@@ -79,9 +79,17 @@ struct UserParam
 	float minV  = 0.0f;
 	float maxV  = 1.0f;
 	float def   = 0.5f;
+	std::vector< std::string > labels;// « // 0 3 : Lisse|Rouille|… » : liste déroulante dans un plugin exporté
 };
 
-static const int kMaxUserParams = 24;
+// entier 0..1 sans libellés : interrupteur ; entier avec un libellé par valeur : liste déroulante
+inline bool UserParamIsBool( const UserParam& p ) { return p.isInt && p.vecSize == 1 && p.minV == 0.0f && p.maxV == 1.0f && p.labels.empty(); }
+inline bool UserParamIsOption( const UserParam& p )
+{
+	return p.isInt && p.vecSize == 1 && !p.labels.empty() && (int)p.labels.size() == (int)( p.maxV - p.minV ) + 1;
+}
+
+static const int kMaxUserParams = 64;
 
 // Slider Resolume (0..1) -> valeur réelle. Le milieu (0.5 = valeur par défaut de tout slider FFGL)
 // donne toujours la valeur d'origine du shader. Pour les plages détectées automatiquement (symétriques

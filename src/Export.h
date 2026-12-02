@@ -20,6 +20,13 @@ struct Payload
 	std::string description;
 	std::string docPath;
 	std::vector< std::string > paramNames;// noms des sliders du shader, connus dès le chargement
+	struct ParamKind
+	{
+		char type = 'f';// 'f' curseur, 'b' interrupteur, 'o' liste déroulante
+		std::vector< std::string > labels;
+		float def = 0.0f, minV = 0.0f;
+	};
+	std::vector< ParamKind > paramKinds;
 };
 // Bloc de données de la DLL en cours (lu une fois, au chargement : nom, identifiant, type)
 const Payload& Get();
