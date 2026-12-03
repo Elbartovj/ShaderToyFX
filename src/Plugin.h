@@ -39,7 +39,7 @@ enum ParamIndex : unsigned int
 	PT_MODEL1,
 	PT_MODEL_FIT,
 	PT_SAVE_DEFAULTS,// bouton : valeurs actuelles des sliders -> valeurs par défaut du shader
-	PT_USER_EXTRA0,// sliders 25 à 64 (ajoutés en fin de liste, même raison)
+	PT_USER_EXTRA0,// sliders 25 à 96 (ajoutés en fin de liste, même raison)
 	PT_COUNT = PT_USER_EXTRA0 + stfx::kMaxUserParams - 24
 };
 
