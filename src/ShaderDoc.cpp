@@ -213,6 +213,20 @@ static bool ParseJsonDoc( const std::string& text, ShaderDoc& doc, std::string& 
 				ChannelDesc c;
 				std::string ctype = ToLower( JStr( in, "ctype", JStr( in, "type" ) ) );
 				c.src             = JStr( in, "src", JStr( in, "filepath" ) );
+				// les icônes "/media/previz/..." ne sont pas des images : certains JSON
+				// (copiés depuis la page du site) les marquent "texture" -> type d'après le nom
+				if( c.src.find( "/media/previz/" ) != std::string::npos )
+				{
+					std::string fichier = ToLower( c.src.substr( c.src.rfind( '/' ) + 1 ) );
+					if( fichier.rfind( "buffer", 0 ) == 0 )
+						ctype = "buffer";
+					else if( fichier.rfind( "keyboard", 0 ) == 0 )
+						ctype = "keyboard";
+					else if( fichier.rfind( "webcam", 0 ) == 0 )
+						ctype = "webcam";
+					else if( fichier.rfind( "cubemap", 0 ) == 0 )
+						ctype = "cubemap";
+				}
 				if( in.contains( "sampler" ) && in[ "sampler" ].is_object() )
 				{
 					const json& s = in[ "sampler" ];
