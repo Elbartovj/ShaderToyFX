@@ -38,7 +38,7 @@ ShaderToyFX::ShaderToyFX()
 	SetMinInputs( kIsSource ? 0 : 1 );
 	SetMaxInputs( kIsSource ? 0 : 1 );
 
-	SetFileParamInfo( PT_SHADER, "Shader", { "json", "glsl", "frag", "txt" }, "" );
+	SetFileParamInfo( PT_SHADER, "Shader", { "json", "glsl", "wgsl", "frag", "txt" }, "" );
 	SetParamInfo( PT_BROWSE, "Browse Library", FF_TYPE_EVENT, false );
 	SetParamInfo( PT_RANDOM, "Random Shadertoy", FF_TYPE_EVENT, false );
 	SetParamInfo( PT_RESTART, "Restart", FF_TYPE_EVENT, false );

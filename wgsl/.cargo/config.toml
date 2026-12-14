@@ -1,0 +1,3 @@
+# même runtime C que le plugin (statique, /MT) : la DLL n'a besoin d'aucun redistribuable
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

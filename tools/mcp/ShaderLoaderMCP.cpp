@@ -22,7 +22,7 @@ using json = nlohmann::json;
 
 namespace
 {
-const char* kVersion = "1.26.0";
+const char* kVersion = "1.27.0";
 
 const char* kInstructions = R"(Shader Loader runs Shadertoy-format GLSL shaders as effects and sources inside Resolume Arena (VJ software). These tools read and edit the shader loaded in a Shader Loader instance; changes compile and appear live in Resolume.
 
@@ -35,6 +35,7 @@ Shader environment:
 - Adjustable controls: a top-level `#define NAME 1.0`, `const float NAME = 1.0;`, `const vec3 NAME = vec3(...)` or `uniform float NAME; // min max default` becomes a slider in Resolume (24 at most). Expose the important new values this way with clear UPPERCASE names.
 - Real time at 1920x1080 / 60 fps on a mid-range GPU: bounded loops, no huge iteration counts.
 - Portable GLSL: initialize every local variable, no implicit int/float conversion (1.0 not 1), declare functions before use, no recursion.
+- WGSL shaders: when get_shader reports "language": "wgsl", write WGSL (translated to GLSL by naga): fn mainImage(fragCoord: vec2f) -> vec4f (or a @fragment entry point); the same Shadertoy values exist as WGSL globals (iTime: f32, iFrame: i32, iResolution: vec3f...), textures iChannel0..3 with samplers iChannel0_sampler.. or bilinear / nearest / trilinear / nearest_repeat / bilinear_repeat. Sliders: `const NAME: f32 = 1.0; // min max`.
 The user usually writes in French: answer in French.)";
 
 #ifdef _WIN32

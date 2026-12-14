@@ -630,11 +630,307 @@ void GuessRange( UserParam& p, float v )
 	GuessRangeImpl( p, v );
 }
 
+//------------------------------------------------------------------ WGSL
+namespace
+{
+// « const NOM: f32 = 1.5; » « const NOM = 2.0f; » « const C: vec3f = vec3f( 0.2, 0.5, 1.0 ); »
+const std::regex& ReWgslConst()
+{
+	static const std::regex re( R"(^[ \t]*const[ \t]+([A-Za-z_]\w*)[ \t]*(?::[ \t]*([A-Za-z_][\w<>]*)[ \t]*)?=[ \t]*(.+?)[ \t]*;[ \t]*$)" );
+	return re;
+}
+
+struct WgslConst
+{
+	int vecSize = 1;
+	bool isInt  = false;
+	std::vector< float > values;
+};
+
+// valeur littérale d'une constante WGSL ; faux si ce n'est pas un réglage possible
+bool ParseWgslValue( const std::string& typeIn, const std::string& value, WgslConst& c )
+{
+	std::string type = typeIn;
+	static const std::regex reScalar( std::string( R"(^\(?[ \t]*()" ) + kNum + R"()([fhiu]?)[ \t]*\)?$)" );
+	static const std::regex reVec( R"(^vec([234])(f|i|<f32>|<i32>)?[ \t]*\(([^;()]*)\)$)" );
+	std::smatch m;
+	if( std::regex_match( value, m, reScalar ) )
+	{
+		std::string num = m[ 1 ], suffix = m[ 2 ];
+		if( suffix == "h" || suffix == "u" || type == "u32" || type == "f16" || type == "bool" )
+			return false;
+		bool literalFloat = num.find_first_of( ".eE" ) != std::string::npos || suffix == "f";
+		if( type == "f32" )
+			c.isInt = false;
+		else if( type == "i32" )
+		{
+			if( literalFloat )
+				return false;
+			c.isInt = true;
+		}
+		else if( type.empty() )
+		{
+			// entier abstrait (« const N = 3; ») : utilisable comme f32 ou i32, on ne sait pas lequel
+			if( suffix == "i" )
+				c.isInt = true;
+			else if( literalFloat )
+				c.isInt = false;
+			else
+				return false;
+		}
+		else
+			return false;
+		float f;
+		if( !ParseFloat( num, f ) )
+			return false;
+		c.vecSize = 1;
+		c.values  = { f };
+		return true;
+	}
+	if( std::regex_match( value, m, reVec ) )
+	{
+		int n              = std::stoi( m[ 1 ] );
+		std::string scalar = m[ 2 ];
+		bool isFloat       = scalar == "f" || scalar == "<f32>";
+		if( !type.empty() )
+		{
+			static const std::regex reType( R"(^vec([234])(f|<f32>)$)" );
+			std::smatch tm;
+			if( !std::regex_match( type, tm, reType ) || std::stoi( tm[ 1 ] ) != n )
+				return false;
+			isFloat = true;
+		}
+		if( scalar == "i" || scalar == "<i32>" )
+			return false;
+		std::vector< float > vals;
+		std::stringstream as( m[ 3 ].str() );
+		std::string a;
+		bool anyFloat = false;
+		while( std::getline( as, a, ',' ) )
+		{
+			a = Trim( a );
+			if( !a.empty() && a.back() == 'f' )
+				a.pop_back();
+			float f;
+			if( !ParseFloat( a, f ) )
+				return false;
+			anyFloat = anyFloat || a.find_first_of( ".eE" ) != std::string::npos;
+			vals.push_back( f );
+		}
+		if( vals.size() == 1 )
+			vals.assign( n, vals[ 0 ] );
+		if( (int)vals.size() != n || !( isFloat || anyFloat ) )
+			return false;
+		c.vecSize = n;
+		c.isInt   = false;
+		c.values  = vals;
+		return true;
+	}
+	return false;
+}
+
+bool IsWordChar( char ch ) { return std::isalnum( (unsigned char)ch ) || ch == '_'; }
+
+// nombre d'occurrences de « name » comme mot entier
+int CountWord( const std::string& text, const std::string& name )
+{
+	int n = 0;
+	for( size_t p = text.find( name ); p != std::string::npos; p = text.find( name, p + 1 ) )
+	{
+		bool before = p == 0 || !IsWordChar( text[ p - 1 ] );
+		bool after  = p + name.size() >= text.size() || !IsWordChar( text[ p + name.size() ] );
+		if( before && after )
+			++n;
+	}
+	return n;
+}
+
+// le nom sert-il dans une expression constante (autre const, override, taille de tableau, workgroup_size) ?
+// Une variable ne peut pas y être utilisée : ce réglage ne peut pas devenir un uniform.
+bool WgslConstContext( const std::string& stripped, const std::string& name )
+{
+	size_t start = 0;
+	while( start < stripped.size() )
+	{
+		size_t end      = stripped.find_first_of( ";{}", start );
+		std::string st  = stripped.substr( start, end == std::string::npos ? std::string::npos : end - start );
+		start           = end == std::string::npos ? stripped.size() : end + 1;
+		if( CountWord( st, name ) == 0 )
+			continue;
+		std::string t = Trim( st );
+		bool decl     = std::regex_match( t, std::regex( R"(^const[ \t\r\n]+)" + name + R"(\b[\s\S]*)" ) );
+		if( ( t.rfind( "const", 0 ) == 0 || t.rfind( "override", 0 ) == 0 ) && !decl )
+			return true;
+		if( t.find( "array<" ) != std::string::npos || t.find( "@workgroup_size" ) != std::string::npos )
+			return true;
+	}
+	return false;
+}
+}//namespace
+
+static void ExtractWgslParams( ShaderDoc& doc )
+{
+	std::vector< std::string > sources;
+	sources.push_back( doc.common );
+	for( auto& p : doc.passes )
+		sources.push_back( p.code );
+	std::vector< std::string > stripped;
+	for( auto& s : sources )
+		stripped.push_back( StripComments( s ) );
+
+	struct Found
+	{
+		std::string name;
+		WgslConst c;
+		std::string comment;
+	};
+	std::vector< Found > found;
+	for( size_t si = 0; si < sources.size(); ++si )
+	{
+		auto lines = Lines( stripped[ si ] );
+		auto orig  = Lines( sources[ si ] );
+		int depth  = 0;
+		for( size_t li = 0; li < lines.size(); ++li )
+		{
+			const std::string& line = lines[ li ];
+			std::smatch m;
+			if( depth == 0 && std::regex_match( line, m, ReWgslConst() ) )
+			{
+				Found f;
+				f.name = m[ 1 ];
+				if( ParseWgslValue( m[ 2 ], m[ 3 ], f.c ) )
+				{
+					if( li < orig.size() )
+					{
+						size_t c = orig[ li ].find( "//" );
+						if( c != std::string::npos )
+							f.comment = orig[ li ].substr( c + 2 );
+					}
+					found.push_back( f );
+				}
+			}
+			for( char ch : line )
+			{
+				if( ch == '{' )
+					++depth;
+				else if( ch == '}' )
+					depth = std::max( 0, depth - 1 );
+			}
+		}
+	}
+
+	std::set< std::string > done;
+	int used = 0;
+	for( auto& f : found )
+	{
+		if( done.count( f.name ) || IsBlacklisted( f.name ) )
+			continue;
+		done.insert( f.name );
+		bool ambiguous = false;
+		for( auto& o : found )
+			if( o.name == f.name && ( o.c.values != f.c.values || o.c.isInt != f.c.isInt ) )
+				ambiguous = true;
+		if( ambiguous )
+			continue;
+		if( f.c.vecSize > 1 && std::all_of( f.c.values.begin(), f.c.values.end(), []( float v ) { return v == 0.0f || v == 1.0f || v == -1.0f; } ) )
+			continue;
+		int uses = 0, decls = 0;
+		bool constContext = false;
+		for( auto& st : stripped )
+		{
+			uses += CountWord( st, f.name );
+			for( auto& l : Lines( st ) )
+			{
+				std::smatch m;
+				if( std::regex_match( l, m, ReWgslConst() ) && m[ 1 ] == f.name )
+					++decls;
+			}
+			constContext = constContext || WgslConstContext( st, f.name );
+		}
+		if( constContext || uses - decls <= 0 )
+			continue;
+		if( used + f.c.vecSize > kMaxUserParams )
+			break;
+		bool color = f.c.vecSize >= 3 && std::all_of( f.c.values.begin(), f.c.values.end(), []( float v ) { return v >= 0.0f && v <= 1.0f; } );
+		static const char* xyzw = "xyzw";
+		static const char* rgba = "rgba";
+		for( int k = 0; k < f.c.vecSize; ++k )
+		{
+			UserParam p;
+			p.uniform = f.name;
+			p.source  = ParamSource::Const;
+			p.vecSize = f.c.vecSize;
+			p.comp    = f.c.vecSize > 1 ? k : -1;
+			p.isInt   = f.c.isInt;
+			p.name    = f.c.vecSize > 1 ? f.name + "." + ( color ? rgba[ k ] : xyzw[ k ] ) : f.name;
+			if( color )
+			{
+				p.def  = f.c.values[ k ];
+				p.minV = p.def - 0.5f;
+				p.maxV = p.def + 0.5f;
+			}
+			else
+				GuessRangeImpl( p, f.c.values[ k ] );
+			if( f.c.vecSize == 1 )
+				ApplyComment( p, f.comment );
+			doc.params.push_back( p );
+			++used;
+		}
+	}
+}
+
+std::string ApplyWgslParamRewrites( const std::string& code, const std::vector< UserParam >& params )
+{
+	std::map< std::string, const UserParam* > rewrite;
+	for( auto& p : params )
+		if( p.source == ParamSource::Const )
+			rewrite[ p.uniform ] = &p;
+	if( rewrite.empty() )
+		return code;
+	auto lines = Lines( StripComments( code ) );
+	auto orig  = Lines( code );
+	std::string out;
+	int depth = 0;
+	for( size_t li = 0; li < lines.size(); ++li )
+	{
+		const std::string& line = lines[ li ];
+		std::string result      = li < orig.size() ? orig[ li ] : line;
+		std::smatch m;
+		if( depth == 0 && std::regex_match( line, m, ReWgslConst() ) )
+		{
+			auto it = rewrite.find( m[ 1 ] );
+			if( it != rewrite.end() )
+			{
+				const UserParam& p = *it->second;
+				std::string type   = p.vecSize > 1 ? "vec" + std::to_string( p.vecSize ) + "f" : ( p.isInt ? "i32" : "f32" );
+				// variable privée : le traducteur en fait un uniform réglable dans Resolume
+				result = "var<private> " + p.uniform + ": " + type + " = " + m[ 3 ].str() + ";";
+			}
+		}
+		out += result;
+		if( li + 1 < lines.size() )
+			out += '\n';
+		for( char ch : line )
+		{
+			if( ch == '{' )
+				++depth;
+			else if( ch == '}' )
+				depth = std::max( 0, depth - 1 );
+		}
+	}
+	return out;
+}
+
 void ExtractUserParams( ShaderDoc& doc )
 {
 	if( doc.IsShadered() )
 		return;// paramètres déjà extraits des variables du projet SHADERed / uniforms Godot
 	doc.params.clear();
+	if( doc.wgsl )
+	{
+		ExtractWgslParams( doc );
+		return;
+	}
 	std::vector< std::string > sources;
 	sources.push_back( doc.common );
 	for( auto& p : doc.passes )
@@ -1080,6 +1376,45 @@ int RewriteParamDefaults( ShaderDoc& doc, const std::vector< float >& values )
 					continue;
 				std::smatch m;
 				const std::string num = kNum;
+				if( doc.wgsl )
+				{
+					// const NOM: f32 = 1.5; // min max défaut      const C: vec3f = vec3f( a, b, c );
+					if( t.p->source != ParamSource::Const )
+						continue;
+					std::string head = R"x(^([ \t]*const[ \t]+)x" + n + R"x([ \t]*(?::[ \t]*[A-Za-z_][\w<>]*[ \t]*)?=[ \t]*))x";
+					if( t.comps.size() == 1 )
+					{
+						std::regex re( head + R"x(\(?[ \t]*)x" + num + R"x(([fi]?)[ \t]*\)?[ \t]*;[ \t]*(?://.*|/\*.*)?$)x" );
+						if( std::regex_match( line, m, re ) )
+						{
+							line = m[ 1 ].str() + FormatParamNumber( t.comps[ 0 ], t.p->isInt ) + m[ 2 ].str() + ";" + RangeComment( *t.p, t.comps[ 0 ] );
+							++changed;
+						}
+					}
+					else
+					{
+						std::regex re( head + R"x((vec[234](?:f|<f32>)?[ \t]*\()([^;()]*)(\)[ \t]*;.*)$)x" );
+						if( std::regex_match( line, m, re ) )
+						{
+							std::vector< std::string > args;
+							std::stringstream as( m[ 3 ].str() );
+							std::string a;
+							while( std::getline( as, a, ',' ) )
+								args.push_back( a );
+							if( args.size() == 1 )
+								args.assign( t.comps.size(), args[ 0 ] );
+							if( args.size() == t.comps.size() )
+							{
+								std::string joined;
+								for( size_t k = 0; k < args.size(); ++k )
+									joined += ( k ? ", " : " " ) + ( t.set[ k ] ? FormatParamNumber( t.comps[ k ], false ) : Trim( args[ k ] ) );
+								line = m[ 1 ].str() + m[ 2 ].str() + joined + " " + m[ 4 ].str();
+								++changed;
+							}
+						}
+					}
+					continue;
+				}
 				if( t.p->source == ParamSource::Uniform && t.comps.size() == 1 )
 				{
 					std::regex re( R"x(^([ \t]*uniform[ \t]+(?:(?:highp|mediump|lowp)[ \t]+)?(?:float|int)[ \t]+))x" + n + R"x(([ \t]*;).*$)x" );

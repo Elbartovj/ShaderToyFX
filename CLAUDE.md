@@ -9,7 +9,7 @@ L'utilisateur parle français : réponds en français. Les textes de l'interface
 
 ## Compiler
 
-Windows, Visual Studio (C++) + CMake. Les dépendances (glslang, SPIRV-Cross, pugixml, miniz, glm) sont téléchargées à la configuration (FetchContent) ; le reste est dans `third_party/`.
+Windows, Visual Studio (C++) + CMake + **Rust (cargo)** pour le WGSL. Les dépendances (glslang, SPIRV-Cross, pugixml, miniz, glm) sont téléchargées à la configuration (FetchContent) ; le reste est dans `third_party/`. Le traducteur WGSL (`wgsl/`, crate Rust avec naga) est compilé par cargo en bibliothèque statique (runtime C statique via `wgsl/.cargo/config.toml`) ; sans cargo, `STFX_WGSL` passe à OFF et le plugin est compilé sans WGSL.
 
 ```
 cmake -B build -A x64
@@ -40,6 +40,8 @@ Une compilation MinGW (Linux) existe aussi : `mingw.cmake`, `cmake/mingw-compat`
 | `Sites.cpp`, `SitesWeb.cpp` | Conversion et téléchargement depuis chaque site |
 | `ShadertoyApi.cpp`, `Net.cpp` | API Shadertoy, HTTP (WinHTTP) |
 | `Export.cpp/.h` | Plugin autonome (`standalone::`) |
+| `Wgsl.cpp/.h`, `wgsl/` | Shaders WGSL : traduction en GLSL 4.10 par naga (Rust, `wgsl/src/lib.rs`, interface C `stfx_wgsl_to_glsl`), cache des traductions |
+| `Updates.cpp/.h`, `Version.h` | Version du plugin ; bandeau « nouvelle version » (dernière release GitHub, une fois par session) |
 | `Bridge.cpp/.h` | Serveur de tube nommé par instance pour le MCP |
 | `Claude.cpp/.h` | Améliorateur via l'API Claude ; `CheckCompiles` (glslang) |
 | `ClaudeDesktop.cpp/.h` | Bouton « Connecter à Claude Desktop » (écrit `claude_desktop_config.json`) |
@@ -64,11 +66,13 @@ Interrupteurs et listes ne sont de vrais interrupteurs/listes que dans un plugin
 
 **Pont MCP.** Chaque instance ouvre `\\.\pipe\ShaderLoaderBridge-<pid>-<effect|source>-<adresse>`. Commandes JSON : list, get, update, save, revert, capture, export. `ShaderLoaderMCP.exe` les expose en outils : `list_instances`, `get_shader`, `update_shader`, `capture_output`, `save_shader`, `revert_shader`, `export_plugin` ; prompts `ameliorer_effet` et `diffuser_texture`. Ajouter un outil = commande dans `Bridge.cpp` + outil dans `ShaderLoaderMCP.cpp` + entrée dans `manifest.json`.
 
+**WGSL.** `ShaderDoc::wgsl` : le code des passes et du Common est en WGSL (fichier `.wgsl`, code collé reconnu par `LooksLikeWgsl`, ou JSON dont les passes ont `"language": "wgsl"`). Il reste en WGSL dans l'éditeur, le MCP et les fichiers ; `BuildFragmentSource` le traduit à chaque compilation. Formats : `fn mainImage(fragCoord: vec2f) -> vec4f`, `fn mainImage(fragColor: ptr<function, vec4f>, fragCoord: vec2f)`, ou un `@fragment` WebGPU (ses uniforms `time`, `resolution`, `mouse`, `frame`… sont remplis d'après leur nom, ses textures vont sur iChannel0..3 dans l'ordre des bindings, ses `@location` d'entrée reçoivent l'uv). Le traducteur ajoute après le code de l'utilisateur un préambule (`var<private> iTime…`, textures `iChannelN`, samplers `iChannelN_sampler`, `bilinear`, `nearest`…), puis retouche le GLSL de naga (déclarations retirées, noms rétablis, `main` → `stfx_wgsl_main`, enveloppe `mainImage`). Sliders : `const NOM: f32 = 1.0; // min max` devient `var<private>` puis uniform (`ExtractWgslParams`, `ApplyWgslParamRewrites`). Non pris en charge : `@compute` (compute.toys). Test sans Resolume : `cmake --build build --config Release --target wgsl_check`, puis `build\Release\wgsl_check.exe fichier… [-v]` ; exemples dans `wgsl/tests_wgsl/`.
+
 **Bibliothèque de l'utilisateur** : `C:\Users\daren\Documents\ShaderToyFX\` (un dossier par site, `Local` pour ses propres shaders).
 
 ## Règles
 
-- **Versions** : quand on publie, monter la version dans `tools/mcp/manifest.json` et `kVersion` de `ShaderLoaderMCP.cpp`.
+- **Versions** : quand on publie, monter la version dans `src/Version.h`, `tools/mcp/manifest.json` et `kVersion` de `ShaderLoaderMCP.cpp`. Le tag de la release GitHub (`v1.27.0`) doit correspondre : le bandeau « nouvelle version » compare `STFX_VERSION` au tag de la dernière release.
 - **Pas de `thread_local std::string`** (ni objet non trivial en `thread_local`) dans la DLL : a fait planter Resolume.
 - Les appels réseau et l'export tournent dans des threads ; ne jamais toucher à OpenGL hors du thread de rendu Resolume.
 - **Sites** : utiliser les API ou pages publiques ; **ne jamais contourner Cloudflare** ni extraire/réutiliser une clé d'API d'un site.

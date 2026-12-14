@@ -1,5 +1,6 @@
 #include "Renderer.h"
 #include "GlslGen.h"
+#include "Wgsl.h"
 #include "sed/SedRenderer.h"
 #include <algorithm>
 #include <cstring>
@@ -437,6 +438,16 @@ bool Renderer::BuildOnce( const ShaderDoc& doc, std::string& log )
 		p.bufferIndex = pd.bufferIndex;
 
 		std::string passLog;
+		if( doc.wgsl )
+		{
+			std::string ext, body, wgslErr;
+			if( !TranslateWgslPass( doc, pd, ext, body, wgslErr ) )
+			{
+				log += "--- " + pd.name + " ---\n" + wgslErr + "\n";
+				ok = false;
+				continue;
+			}
+		}
 		GLuint fs = Compile( GL_FRAGMENT_SHADER, BuildFragmentSource( doc, pd, glslVersion ), passLog );
 		if( !fs && glslVersion > 410 )
 		{

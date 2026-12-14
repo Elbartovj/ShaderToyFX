@@ -97,8 +97,34 @@ add_custom_command(OUTPUT ${MCP_BLOB}
     DEPENDS ShaderLoaderMCP ${CMAKE_CURRENT_SOURCE_DIR}/tools/mcp/embed.cmake
     COMMENT "Intégration de ShaderLoaderMCP.exe")
 
+# ---- WGSL : traducteur naga (Rust, dossier wgsl/), compilé par cargo en bibliothèque statique
+# Sans cargo (ou -DSTFX_WGSL=OFF), le plugin est compilé sans WGSL.
+find_program(CARGO_EXE cargo HINTS $ENV{USERPROFILE}/.cargo/bin $ENV{CARGO_HOME}/bin)
+if(CARGO_EXE AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    option(STFX_WGSL "Prise en charge des shaders WGSL (naga, demande cargo)" ON)
+else()
+    option(STFX_WGSL "Prise en charge des shaders WGSL (naga, demande cargo)" OFF)
+endif()
+if(STFX_WGSL)
+    set(WGSL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wgsl)
+    set(WGSL_TARGET_DIR ${CMAKE_CURRENT_BINARY_DIR}/wgsl)
+    set(WGSL_LIB ${WGSL_TARGET_DIR}/release/stfx_wgsl.lib)
+    # cargo lancé depuis wgsl/ : il y lit .cargo/config.toml (runtime C statique)
+    add_custom_command(OUTPUT ${WGSL_LIB}
+        COMMAND ${CARGO_EXE} build --release --lib --target-dir ${WGSL_TARGET_DIR}
+        WORKING_DIRECTORY ${WGSL_DIR}
+        DEPENDS ${WGSL_DIR}/src/lib.rs ${WGSL_DIR}/Cargo.toml ${WGSL_DIR}/.cargo/config.toml
+        COMMENT "Traducteur WGSL (naga, cargo)"
+        VERBATIM)
+    add_custom_target(stfx_wgsl_build DEPENDS ${WGSL_LIB})
+    add_library(stfx_wgsl STATIC IMPORTED)
+    set_target_properties(stfx_wgsl PROPERTIES IMPORTED_LOCATION ${WGSL_LIB})
+    add_dependencies(stfx_wgsl stfx_wgsl_build)
+    target_link_libraries(stfx_wgsl INTERFACE ntdll userenv ws2_32 dbghelp synchronization bcrypt advapi32)
+endif()
+
 # ---- code commun
-set(STFX_SOURCES
+set(STFX_SOURCES src/Wgsl.cpp src/Updates.cpp
     src/Util.cpp src/License.cpp src/Net.cpp src/ShaderDoc.cpp src/Params.cpp src/ShadertoyApi.cpp src/GlslGen.cpp
     src/Renderer.cpp src/Sites.cpp src/SitesWeb.cpp src/Claude.cpp src/Bridge.cpp src/Export.cpp src/ClaudeDesktop.cpp ${MCP_BLOB} src/Instance.cpp src/Panel.cpp src/Preview.cpp src/Plugin.cpp src/StbImpl.cpp
     src/sed/SedProject.cpp src/sed/SedCompiler.cpp src/sed/SedGeometry.cpp src/sed/SedRenderer.cpp src/sed/SedGodot.cpp
@@ -110,6 +136,10 @@ function(stfx_plugin target outname)
     target_compile_definitions(${target} PRIVATE GLM_ENABLE_EXPERIMENTAL)
     target_link_libraries(${target} PRIVATE ffgl imgui winhttp comdlg32 shell32 ole32 uuid
         glslang glslang-default-resource-limits SPIRV spirv-cross-glsl spirv-cross-util pugixml miniz godot_shader)
+    if(STFX_WGSL)
+        target_link_libraries(${target} PRIVATE stfx_wgsl)
+        target_compile_definitions(${target} PRIVATE STFX_HAS_WGSL)
+    endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME ${outname} PREFIX "")
     if(MINGW)
         target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++ -s)
@@ -120,3 +150,14 @@ stfx_plugin(ShaderToyFX_Effect ShaderLoader)
 stfx_plugin(ShaderToyFX_Source ShaderLoader_Source)
 target_compile_definitions(ShaderToyFX_Source PRIVATE STFX_SOURCE)
 
+
+# ---- test sans Resolume (non compilé par défaut) : cmake --build build --config Release --target wgsl_check
+add_executable(wgsl_check EXCLUDE_FROM_ALL tests/wgsl/wgsl_check.cpp ${STFX_SOURCES})
+target_include_directories(wgsl_check PRIVATE src ${TP}/nlohmann/.. ${TP}/stb ${TP} ${glm_SOURCE_DIR})
+target_compile_definitions(wgsl_check PRIVATE GLM_ENABLE_EXPERIMENTAL)
+target_link_libraries(wgsl_check PRIVATE ffgl imgui winhttp comdlg32 shell32 ole32 uuid
+    glslang glslang-default-resource-limits SPIRV spirv-cross-glsl spirv-cross-util pugixml miniz godot_shader)
+if(STFX_WGSL)
+    target_link_libraries(wgsl_check PRIVATE stfx_wgsl)
+    target_compile_definitions(wgsl_check PRIVATE STFX_HAS_WGSL)
+endif()

@@ -1,5 +1,6 @@
 #include "Net.h"
 #include "Util.h"
+#include "Version.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -75,9 +76,9 @@ HttpResult HttpRequest( const std::string& method, const std::string& url, const
 	}
 	std::wstring object = std::wstring( path, uc.dwUrlPathLength ) + std::wstring( extra, uc.dwExtraInfoLength );
 
-	HInternet session( WinHttpOpen( L"ShaderLoader/1.19 (Resolume FFGL plugin)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0 ) );
+	HInternet session( WinHttpOpen( L"ShaderLoader/" STFX_VERSION_W L" (Resolume FFGL plugin)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0 ) );
 	if( !session )
-		session.h = WinHttpOpen( L"ShaderLoader/1.19 (Resolume FFGL plugin)", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0 );
+		session.h = WinHttpOpen( L"ShaderLoader/" STFX_VERSION_W L" (Resolume FFGL plugin)", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0 );
 	if( !session )
 	{
 		res.error = LastErr( "WinHttpOpen" );

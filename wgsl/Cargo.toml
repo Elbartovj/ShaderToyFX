@@ -1,0 +1,17 @@
+[package]
+name = "stfx_wgsl"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Traduction WGSL -> GLSL 4.10 pour Shader Loader (naga, le traducteur de wgpu)
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+naga = { version = "31", features = ["wgsl-in", "glsl-out"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

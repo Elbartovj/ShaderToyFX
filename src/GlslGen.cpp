@@ -1,4 +1,6 @@
 #include "GlslGen.h"
+#include "Wgsl.h"
+#include <set>
 #include <sstream>
 #include <regex>
 
@@ -44,6 +46,21 @@ std::string BuildFragmentSource( const ShaderDoc& doc, const PassDesc& pass, int
 {
 	std::ostringstream s;
 	s << "#version " << glslVersion << " core\n";
+	// WGSL : traduit en GLSL par naga ; en cas d'erreur, #error porte le message (le Renderer l'affiche aussi)
+	std::string wgslExt, wgslBody, wgslErr;
+	if( doc.wgsl )
+	{
+		if( TranslateWgslPass( doc, pass, wgslExt, wgslBody, wgslErr ) )
+			s << wgslExt;
+		else
+		{
+			std::string one = wgslErr;
+			for( char& c : one )
+				if( c == '\n' || c == '\r' )
+					c = ' ';
+			s << "#error " << one << "\n";
+		}
+	}
 	if( glslVersion < 420 )
 		s << "#extension GL_ARB_shading_language_packing : enable\n";
 	s << ""
@@ -85,11 +102,23 @@ std::string BuildFragmentSource( const ShaderDoc& doc, const PassDesc& pass, int
 		 "vec2 stfx_pow( vec2 x, vec2 y ) { return vec2( stfx_pow( x.x, y.x ), stfx_pow( x.y, y.y ) ); }\n"
 		 "vec3 stfx_pow( vec3 x, vec3 y ) { return vec3( stfx_pow( x.x, y.x ), stfx_pow( x.y, y.y ), stfx_pow( x.z, y.z ) ); }\n"
 		 "vec4 stfx_pow( vec4 x, vec4 y ) { return vec4( stfx_pow( x.x, y.x ), stfx_pow( x.y, y.y ), stfx_pow( x.z, y.z ), stfx_pow( x.w, y.w ) ); }\n"
-		 "#line 1 1\n"
+		 ;
+	if( doc.wgsl )
+	{
+		// réglages : les « var<private> » du WGSL deviennent des uniforms (déclaration retirée par le traducteur)
+		std::set< std::string > declared;
+		for( auto& p : doc.params )
+			if( p.source == ParamSource::Const && declared.insert( p.uniform ).second )
+				s << "uniform " << ( p.vecSize > 1 ? "vec" + std::to_string( p.vecSize ) : ( p.isInt ? "int" : "float" ) ) << " " << p.uniform << ";\n";
+		s << RewriteChannelReads( wgslBody, pass ) << "\n";
+	}
+	else
+		s << "#line 1 1\n"
 	  << RewritePowCalls( RenameReservedWords( RewriteChannelReads( ZeroInitLocals( ApplyParamRewrites( doc.common, doc.params ) ), pass ) ) ) << "\n"
 	  << "#line 1 2\n"
 	  << RewritePowCalls( RenameReservedWords( RewriteChannelReads( ZeroInitLocals( ApplyParamRewrites( pass.code, doc.params ) ), pass ) ) ) << "\n"
-	  << "#line 1 3\n"
+	  ;
+	s << "#line 1 3\n"
 		 // le code du shader peut redéfinir max(), clamp()… en macros : on les annule pour notre main()
 		 "#undef max\n#undef min\n#undef clamp\n#undef smoothstep\n#undef dot\n#undef vec3\n#undef vec4\n#undef mainImage\n"
 		 "void main()\n"

@@ -223,7 +223,7 @@ bool IsShaderedProjectFile( const std::string& path )
 
 bool IsLibraryShaderExt( const std::string& ext )
 {
-	return ext == ".json" || ext == ".glsl" || ext == ".frag" || ext == ".txt" || ext == ".fs" || ext == ".sprj" || ext == ".gdshader" ||
+	return ext == ".json" || ext == ".glsl" || ext == ".wgsl" || ext == ".frag" || ext == ".txt" || ext == ".fs" || ext == ".sprj" || ext == ".gdshader" ||
 		   ext == ".shader";
 }
 

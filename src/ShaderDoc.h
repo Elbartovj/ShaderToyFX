@@ -124,6 +124,7 @@ struct ShaderDoc
 	// projet SHADERed (.sprj) ou shader Godot : rendu par sed::Renderer au lieu des passes Shadertoy
 	std::shared_ptr< sed::Project > sed;
 	std::string languages;// langages du projet (« HLSL, GLSL »…), pour l'affichage
+	bool wgsl = false;    // code des passes (et Common) en WGSL, traduit en GLSL par naga (Wgsl.h)
 	bool IsShadered() const { return sed != nullptr; }
 
 	const PassDesc* ImagePass() const;
@@ -166,6 +167,8 @@ void ExtractUserParams( ShaderDoc& doc );
 int RewriteParamDefaults( ShaderDoc& doc, const std::vector< float >& values );
 // Réécrit le code pour transformer les #define / const retenus en uniforms (numéros de ligne conservés)
 std::string ApplyParamRewrites( const std::string& code, const std::vector< UserParam >& params );
+// Même chose en WGSL : les const retenues deviennent des « var<private> » (uniforms après traduction)
+std::string ApplyWgslParamRewrites( const std::string& code, const std::vector< UserParam >& params );
 // Initialise à zéro les variables locales déclarées sans valeur (« vec3 c; »), comme WebGL/ANGLE sur
 // Shadertoy : sans ça, certains drivers renvoient des valeurs aléatoires.
 std::string ZeroInitLocals( const std::string& code );

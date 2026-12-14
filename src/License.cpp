@@ -135,7 +135,7 @@ LicenseInfo LicenseForFile( const std::string& path )
 			if( !f.is_regular_file( ec2 ) )
 				continue;
 			std::string ext = ToLower( Narrow( f.path().extension().wstring() ) );
-			if( ext != ".glsl" && ext != ".hlsl" && ext != ".vk" && ext != ".frag" && ext != ".vert" && ext != ".shader" &&
+			if( ext != ".glsl" && ext != ".wgsl" && ext != ".hlsl" && ext != ".vk" && ext != ".frag" && ext != ".vert" && ext != ".shader" &&
 				ext != ".gdshader" && ext != ".txt" && ext != ".md" && ext != ".rs" && ext != ".cpp" )
 				continue;
 			std::string t;

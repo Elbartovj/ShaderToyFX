@@ -2,6 +2,7 @@
 #include "Util.h"
 #include "Net.h"
 #include "Sites.h"
+#include "Wgsl.h"
 #include "sed/SedProject.h"
 #include "sed/SedGodot.h"
 #include "sed/SedCompiler.h"
@@ -145,6 +146,9 @@ static bool ParseJsonDoc( const std::string& text, ShaderDoc& doc, std::string& 
 		err = "renderpass invalide";
 		return false;
 	}
+	for( auto& p : rp )
+		if( p.is_object() && ToLower( JStr( p, "language" ) ) == "wgsl" )
+			doc.wgsl = true;
 
 	// 1) table id de sortie -> index de buffer
 	std::map< std::string, int > outputToBuffer;
@@ -333,6 +337,36 @@ static bool ParseGlslDoc( const std::string& textIn, const std::string& pathHint
 	return true;
 }
 
+// .wgsl : une passe Image (fn mainImage ou @fragment), traduite en GLSL au rendu
+static bool ParseWgslDoc( const std::string& text, const std::string& pathHint, ShaderDoc& doc, std::string& err )
+{
+	if( !std::regex_search( text, std::regex( R"(\bfn\s+mainImage\b|@fragment)" ) ) )
+	{
+		err = "Pas de fonction mainImage() ni de @fragment dans ce WGSL";
+		if( std::regex_search( text, std::regex( R"(@compute)" ) ) )
+			err += " (shader de calcul @compute, type compute.toys : non pris en charge)";
+		return false;
+	}
+	if( !WgslAvailable() )
+	{
+		err = "Ce Shader Loader a été compilé sans la prise en charge du WGSL";
+		return false;
+	}
+	PassDesc pass;
+	pass.name    = "Image";
+	pass.isImage = true;
+	pass.code    = text;
+	pass.ch[ 0 ].kind = ChannelKind::Input;
+	pass.ch[ 1 ].kind = ChannelKind::Audio;
+	pass.ch[ 2 ].kind = ChannelKind::Input;
+	pass.ch[ 3 ].kind = ChannelKind::Input;
+	ParseChannelAnnotations( text, pass, pathHint.empty() ? LocalDir() : ParentDir( pathHint ) );
+	doc.passes.push_back( pass );
+	doc.wgsl  = true;
+	doc.title = pathHint.empty() ? "Code collé" : FileStem( pathHint );
+	return true;
+}
+
 bool ParseShaderSource( const std::string& text, const std::string& pathHint, ShaderDoc& doc, std::string& err )
 {
 	doc            = ShaderDoc();
@@ -341,6 +375,8 @@ bool ParseShaderSource( const std::string& text, const std::string& pathHint, Sh
 	bool ok;
 	if( first != std::string::npos && ( text[ first ] == '{' || text[ first ] == '[' ) )
 		ok = ParseJsonDoc( text, doc, err );
+	else if( FileExtLower( pathHint ) == ".wgsl" || LooksLikeWgsl( text ) )
+		ok = ParseWgslDoc( text, pathHint, doc, err );
 	else
 		ok = ParseGlslDoc( text, pathHint, doc, err );
 	if( ok )
@@ -350,6 +386,14 @@ bool ParseShaderSource( const std::string& text, const std::string& pathHint, Sh
 		ExtractUserParams( doc );
 	}
 	return ok;
+}
+
+// passes WGSL : « language: wgsl » sur chaque passe du JSON (comme FragCoord)
+static void MarkWgsl( json& j )
+{
+	if( j.contains( "renderpass" ) && j[ "renderpass" ].is_array() )
+		for( auto& p : j[ "renderpass" ] )
+			p[ "language" ] = "wgsl";
 }
 
 //------------------------------------------------------------------ médias
@@ -744,11 +788,13 @@ std::string SerializeDoc( const ShaderDoc& doc, std::string& extension )
 					rp[ pass.jsonIndex ][ "code" ] = pass.code;
 			if( j.contains( "info" ) )
 				j[ "info" ][ "name" ] = doc.title;
+			if( doc.wgsl )
+				MarkWgsl( j );
 			extension = ".json";
 			return j.dump( 1, '\t' );
 		}
 	}
-	extension = ".glsl";
+	extension = doc.wgsl ? ".wgsl" : ".glsl";
 	const PassDesc* img = doc.ImagePass();
 	return img ? img->code : std::string();
 }
@@ -961,6 +1007,8 @@ bool ApplyDocEdits( ShaderDoc& doc, const std::string* common, const std::vector
 		}
 	}
 
+	if( doc.wgsl )
+		MarkWgsl( j );
 	ShaderDoc nd;
 	if( !ParseShaderSource( j.dump(), doc.sourcePath, nd, err ) )
 		return false;

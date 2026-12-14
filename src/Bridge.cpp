@@ -74,8 +74,9 @@ json Describe( const SharedPtr& s, bool withCode )
 		j[ "note" ] = "SHADERed project / Godot shader: not editable through this bridge.";
 		return j;
 	}
-	j[ "common" ] = d->common;
-	json passes   = json::array();
+	j[ "language" ] = d->wgsl ? "wgsl" : "glsl";
+	j[ "common" ]   = d->common;
+	json passes     = json::array();
 	for( auto& p : d->passes )
 	{
 		json ch = json::object();

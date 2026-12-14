@@ -1,4 +1,8 @@
 #include "Panel.h"
+#include "Wgsl.h"
+#include "Updates.h"
+#include "Version.h"
+#include <nlohmann/json.hpp>
 #include "Recipes.h"
 #include "ShadertoyApi.h"
 #include "ShaderDoc.h"
@@ -395,6 +399,10 @@ struct UiState
 	std::set< std::string > localSel;   // sélection multiple
 	std::string localAnchor;            // point de départ pour Maj+clic
 	bool confirmRecycle = false;
+	// doublons : (gardé, à supprimer) ; ouverture de la fenêtre de confirmation
+	std::vector< std::pair< std::string, std::vector< std::string > > > duplicates;
+	bool showDuplicates = false;
+	bool updateHidden   = false;// bandeau « nouvelle version » fermé pour cette session
 	std::string folderFilter = "*";// "*" = tous, "" = racine
 	int licenseFilter        = 0;  // 0 tous, 1 commercial OK, 2 non commercial / interdit, 3 à vérifier
 	std::string newFolderName;
@@ -472,7 +480,7 @@ std::string BrowseForFile( HWND owner )
 	OPENFILENAMEW ofn{};
 	ofn.lStructSize = sizeof( ofn );
 	ofn.hwndOwner   = owner;
-	ofn.lpstrFilter = L"Shaders (*.json;*.glsl;*.frag;*.txt;*.sprj;*.zip;*.gdshader;*.shader)\0*.json;*.glsl;*.frag;*.txt;*.sprj;*.zip;*.gdshader;*.shader\0"
+	ofn.lpstrFilter = L"Shaders (*.json;*.glsl;*.wgsl;*.frag;*.txt;*.sprj;*.zip;*.gdshader;*.shader)\0*.json;*.glsl;*.wgsl;*.frag;*.txt;*.sprj;*.zip;*.gdshader;*.shader\0"
 					  L"Projets SHADERed (*.sprj;*.zip)\0*.sprj;*.zip\0Shaders Godot (*.gdshader;*.shader)\0*.gdshader;*.shader\0Tous les fichiers\0*.*\0";
 	ofn.lpstrFile   = file;
 	ofn.nMaxFile    = 1024;
@@ -1373,20 +1381,23 @@ void TabFile( HWND hwnd )
 				"Godot : shader canvas_item .gdshader / .shader (TEXTURE = entrée Resolume, uniforms = sliders).\n"
 				"Dans un .glsl : iChannel0 = entrée Resolume, iChannel1 = audio. Annotations possibles :\n"
 				"  // @iChannel2 texture.png   // @iChannel0 audio\n"
-				"Paramètres : uniform float vitesse; // 0 5 1   (min max défaut) -> slider dans Resolume." );
+				"Paramètres : uniform float vitesse; // 0 5 1   (min max défaut) -> slider dans Resolume.\n"
+				"WGSL (WebGPU) : .wgsl avec fn mainImage(fragCoord: vec2f) -> vec4f, ou un @fragment avec ses uniforms\n"
+				"(time, resolution, mouse… remplis d'après leur nom). Textures iChannel0..3, samplers bilinear, nearest…\n"
+				"Réglages WGSL : const vitesse: f32 = 1.0; // 0 5 -> slider." );
 	if( !g_ui->lastBrowsed.empty() )
 	{
 		ImGui::SameLine();
 		ImGui::TextDisabled( "%s", g_ui->lastBrowsed.c_str() );
 	}
 	ImGui::Separator();
-	ImGui::Text( "Coller du code Shadertoy (passe Image) :" );
+	ImGui::Text( "Coller du code Shadertoy (passe Image, GLSL ou WGSL) :" );
 	ImGui::SetNextItemWidth( ImGui::GetFontSize() * 16 );
 	ImGui::InputText( "Nom", &g_ui->pastedName );
 	ImGui::SameLine();
 	if( ImGui::Button( "Enregistrer dans Local et charger" ) )
 	{
-		std::string path = JoinPath( LocalDir(), SanitizeFileName( g_ui->pastedName ) + ".glsl" );
+		std::string path = JoinPath( LocalDir(), SanitizeFileName( g_ui->pastedName ) + ( LooksLikeWgsl( g_ui->pastedCode ) ? ".wgsl" : ".glsl" ) );
 		if( WriteFileText( path, g_ui->pastedCode ) )
 		{
 			g_ui->localDirty = true;
@@ -1551,6 +1562,82 @@ bool StarToggle( const char* id, bool on, float size )
 }
 
 // Ajoute / retire des favoris une liste de shaders (tous deviennent favoris si l'un ne l'est pas)
+// Shaders enregistrés plusieurs fois : même code (Common + passes, espaces ignorés), quel que soit le format
+// (export JSON, API, .glsl). Renvoie, par groupe, le fichier gardé et les copies.
+std::vector< std::pair< std::string, std::vector< std::string > > > FindDuplicates( const std::vector< LocalEntry >& files )
+{
+	auto squash = []( const std::string& code ) {
+		std::string out;
+		out.reserve( code.size() );
+		bool space = false;
+		for( char c : code )
+		{
+			if( c == ' ' || c == '\t' || c == '\r' || c == '\n' )
+				space = true;
+			else
+			{
+				if( space && !out.empty() )
+					out += ' ';
+				out += c;
+				space = false;
+			}
+		}
+		return out;
+	};
+	std::map< std::string, std::vector< const LocalEntry* > > groups;
+	for( auto& e : files )
+	{
+		std::string ext = FileExtLower( e.path );
+		if( ext != ".json" && ext != ".glsl" && ext != ".wgsl" && ext != ".frag" && ext != ".txt" && ext != ".fs" )
+			continue;
+		std::string text;
+		if( !ReadFileText( e.path, text ) )
+			continue;
+		std::string sig;
+		if( ext == ".json" )
+		{
+			nlohmann::json j = nlohmann::json::parse( text, nullptr, false );
+			if( j.is_discarded() )
+				continue;
+			if( j.is_object() && j.contains( "Shader" ) )
+				j = j[ "Shader" ];
+			else if( j.is_array() && !j.empty() )
+				j = j[ 0 ];
+			if( !j.is_object() || !j.contains( "renderpass" ) || !j[ "renderpass" ].is_array() )
+				continue;// autres sites (ShaderKit, NEORT…) : format propre, comparé tel quel plus bas
+			for( auto& p : j[ "renderpass" ] )
+				if( p.is_object() && p.contains( "code" ) && p[ "code" ].is_string() )
+					sig += squash( p[ "code" ].get< std::string >() ) + "\x01";
+		}
+		else
+			sig = squash( text );
+		if( sig.size() < 16 )
+			continue;
+		groups[ sig ].push_back( &e );
+	}
+	std::vector< std::pair< std::string, std::vector< std::string > > > out;
+	for( auto& kv : groups )
+	{
+		auto v = kv.second;
+		if( v.size() < 2 )
+			continue;
+		// gardé : favori, puis le plus récent
+		std::stable_sort( v.begin(), v.end(), []( const LocalEntry* a, const LocalEntry* b ) {
+			bool fa = IsFavorite( a->path ), fb = IsFavorite( b->path );
+			if( fa != fb )
+				return fa;
+			return a->modified > b->modified;
+		} );
+		std::pair< std::string, std::vector< std::string > > g;
+		g.first = v[ 0 ]->path;
+		for( size_t i = 1; i < v.size(); ++i )
+			g.second.push_back( v[ i ]->path );
+		out.push_back( g );
+	}
+	std::sort( out.begin(), out.end() );
+	return out;
+}
+
 void ToggleFavorites( const std::vector< std::string >& paths )
 {
 	bool allFav = true;
@@ -1715,6 +1802,18 @@ void TabLocal()
 	ImGui::SameLine();
 	if( ImGui::Button( "Actualiser" ) )
 		g_ui->localDirty = true;
+	ImGui::SameLine();
+	if( ImGui::Button( "Doublons…" ) )
+	{
+		g_ui->duplicates     = FindDuplicates( files );
+		g_ui->showDuplicates = true;
+	}
+	if( ImGui::BeginItemTooltip() )
+	{
+		ImGui::TextUnformatted( "Cherche dans toute la bibliothèque les shaders enregistrés plusieurs fois (même code),\n"
+								"pour mettre les copies à la corbeille. Les favoris et les plus récents sont gardés." );
+		ImGui::EndTooltip();
+	}
 	ImGui::SameLine();
 	{
 		bool favs       = g_ui->folderFilter == kFavKey;
@@ -2007,6 +2106,64 @@ void TabLocal()
 		ImGui::SameLine();
 		if( ImGui::Button( "Annuler" ) )
 			ImGui::CloseCurrentPopup();
+		ImGui::EndPopup();
+	}
+
+	// doublons
+	if( g_ui->showDuplicates )
+	{
+		ImGui::OpenPopup( "Doublons" );
+		g_ui->showDuplicates = false;
+	}
+	ImGui::SetNextWindowSizeConstraints( ImVec2( ImGui::GetFontSize() * 30, 0 ), ImVec2( ImGui::GetFontSize() * 60, ImGui::GetFontSize() * 36 ) );
+	if( ImGui::BeginPopupModal( "Doublons", nullptr, ImGuiWindowFlags_AlwaysAutoResize ) )
+	{
+		int extra = 0;
+		for( auto& g : g_ui->duplicates )
+			extra += (int)g.second.size();
+		if( extra == 0 )
+		{
+			ImGui::TextUnformatted( "Aucun doublon : chaque shader n'est enregistré qu'une fois." );
+			if( ImGui::Button( "OK" ) )
+				ImGui::CloseCurrentPopup();
+		}
+		else
+		{
+			ImGui::Text( "%d shader(s) enregistré(s) plusieurs fois : %d copie(s) en trop.", (int)g_ui->duplicates.size(), extra );
+			ImGui::TextDisabled( "Même code (passes et Common). Gardé : le favori, sinon le plus récent." );
+			ImGui::BeginChild( "dups", ImVec2( ImGui::GetFontSize() * 50, ImGui::GetFontSize() * 22 ), ImGuiChildFlags_Borders );
+			auto rel = []( const std::string& path ) {
+				std::string root = RootDir();
+				return path.rfind( root, 0 ) == 0 ? path.substr( root.size() + 1 ) : path;
+			};
+			for( auto& g : g_ui->duplicates )
+			{
+				ImGui::TextColored( ImVec4( 0.6f, 1, 0.6f, 1 ), "garde      %s", rel( g.first ).c_str() );
+				for( auto& d : g.second )
+					ImGui::TextDisabled( "corbeille  %s", rel( d ).c_str() );
+				ImGui::Spacing();
+			}
+			ImGui::EndChild();
+			std::string lbl = "Mettre les " + std::to_string( extra ) + " copies à la corbeille";
+			if( ImGui::Button( lbl.c_str() ) )
+			{
+				int n = 0;
+				for( auto& g : g_ui->duplicates )
+					for( auto& d : g.second )
+						if( RecycleFile( d ) )
+						{
+							++n;
+							sel.erase( d );
+						}
+				g_ui->duplicates.clear();
+				g_ui->localDirty = true;
+				Toast( std::to_string( n ) + " doublon(s) mis à la corbeille (restaurables depuis la corbeille Windows)." );
+				ImGui::CloseCurrentPopup();
+			}
+			ImGui::SameLine();
+			if( ImGui::Button( "Annuler" ) )
+				ImGui::CloseCurrentPopup();
+		}
 		ImGui::EndPopup();
 	}
 
@@ -2774,6 +2931,22 @@ void DrawUi( HWND hwnd )
 	float logH = 0;
 	if( !snap.log.empty() )
 		logH = ImGui::GetTextLineHeightWithSpacing() * std::min( 8, 1 + (int)std::count( snap.log.begin(), snap.log.end(), '\n' ) ) + 12;
+
+	// nouvelle version publiée sur GitHub ?
+	updates::Check();
+	{
+		std::string nv, nurl;
+		if( !g_ui->updateHidden && updates::Newer( nv, nurl ) )
+		{
+			ImGui::TextColored( ImVec4( 1.0f, 0.75f, 0.3f, 1 ), "Nouvelle version de Shader Loader disponible : %s (installée : %s)", nv.c_str(), STFX_VERSION );
+			ImGui::SameLine();
+			if( ImGui::SmallButton( "Télécharger" ) )
+				OpenUrl( nurl );
+			ImGui::SameLine();
+			if( ImGui::SmallButton( "Plus tard" ) )
+				g_ui->updateHidden = true;
+		}
+	}
 
 	ImGui::BeginChild( "tabs", ImVec2( 0, -logH ) );
 	if( ImGui::BeginTabBar( "main" ) )

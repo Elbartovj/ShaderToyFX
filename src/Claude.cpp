@@ -1,6 +1,7 @@
 // Shader Loader - améliorateur de shaders avec l'API Claude (voir Claude.h)
 #include "Claude.h"
 #include "GlslGen.h"
+#include "Wgsl.h"
 #include "Net.h"
 #include "Util.h"
 #include "sed/SedCompiler.h"
@@ -65,6 +66,11 @@ std::string DescribeShader( const ShaderDoc& doc )
 			}
 		s += any ? "\n" : " none\n";
 	}
+	if( doc.wgsl )
+		s += "\nThis shader is written in WGSL (translated to GLSL by naga): answer in WGSL. Entry: fn mainImage(fragCoord: vec2f) -> vec4f "
+			 "(or a @fragment entry point). Globals iResolution: vec3f, iTime: f32, iTimeDelta: f32, iFrame: i32, iMouse: vec4f, iDate: vec4f; "
+			 "textures iChannel0..3 with samplers iChannel0_sampler.. or bilinear / nearest / trilinear / nearest_repeat / bilinear_repeat. "
+			 "Sliders: const NAME: f32 = 1.0; // min max\n";
 	s += "\nCurrent code:\n";
 	if( !Trim( doc.common ).empty() )
 		s += "<common>\n" + doc.common + "\n</common>\n";
@@ -121,7 +127,8 @@ bool ApplyAnswer( const std::string& text, ShaderDoc& doc, std::string& summary,
 	if( found == 0 )
 	{
 		// une seule passe rendue sans balises <pass> : on accepte un bloc de code nu
-		if( doc.passes.size() == 1 && text.find( "mainImage" ) != std::string::npos && text.find( "<pass" ) == std::string::npos )
+		if( doc.passes.size() == 1 && ( text.find( "mainImage" ) != std::string::npos || text.find( "@fragment" ) != std::string::npos ) &&
+			text.find( "<pass" ) == std::string::npos )
 		{
 			std::string body = text;
 			size_t s         = body.find( "</summary>" );
@@ -200,6 +207,15 @@ std::string CheckCompiles( ShaderDoc& doc )
 	for( auto& p : doc.passes )
 	{
 		std::string log;
+		if( doc.wgsl )
+		{
+			std::string ext, body, wgslErr;
+			if( !TranslateWgslPass( doc, p, ext, body, wgslErr ) )
+			{
+				all += "--- " + p.name + " ---\n" + wgslErr + "\n";
+				continue;
+			}
+		}
 		if( !sed::ValidateGlsl( BuildFragmentSource( doc, p ), log ) )
 			all += "--- " + p.name + " ---\n" + log + "\n";
 	}
